@@ -1,3 +1,7 @@
+<div align="center">  
+    <img src="https://github.com/2boom-ua/gmailunread/blob/main/icons/logo.png?raw=true" alt="" width="138" height="106">
+</div>
+
 # Gmail Unread Badge
 
 A minimal Manifest V3 browser extension for Chrome and Edge that shows your Gmail unread count as a badge on the toolbar icon. Click the icon to open Gmail.
