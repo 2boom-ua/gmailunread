@@ -1,2 +1,3 @@
 .gitignore export-ignore
-icons/logo.png  export-ignore
+icons/logo.png export-ignore
+README.md export-ignore
