@@ -2,6 +2,8 @@
 
 A minimal Manifest V3 browser extension for Chrome and Edge that shows your Gmail unread count as a badge on the toolbar icon. Click the icon to open Gmail.
 
+![Version](https://img.shields.io/badge/version-1.3.0-blue.svg)
+
 The badge appears when you **leave** Gmail and disappears when you **come back**, so it never covers an open inbox.
 
 ## Features
@@ -118,4 +120,4 @@ The extension only talks to `mail.google.com` using your own session cookies. It
 
 ## License
 
-Add a license of your choice (for example MIT) as a `LICENSE` file.
+Copyright © 2026 2boom
