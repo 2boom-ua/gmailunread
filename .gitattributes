@@ -1,3 +1,4 @@
 .gitignore export-ignore
+.gitattributes export-ignore
 icons/logo.png export-ignore
 README.md export-ignore
