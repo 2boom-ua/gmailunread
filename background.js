@@ -259,6 +259,8 @@ chrome.runtime.onInstalled.addListener(async (details) => {
 chrome.runtime.onStartup.addListener(async () => {
   await ensureAlarm();
   await syncGmailState("startup");
+  // [ADDED] Force check on browser startup
+  await runCheck();
 });
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
