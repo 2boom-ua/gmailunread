@@ -196,7 +196,7 @@ function parseFullCount(text) {
 async function renderBadge(count) {
   const text = count > 999 ? "999+" : String(count);
   try {
-    await chrome.action.setBadgeBackgroundColor({ color: "#D93025" });
+    await chrome.action.setBadgeBackgroundColor({ color: "#1A73E8" });
     if (chrome.action.setBadgeTextColor) {
       await chrome.action.setBadgeTextColor({ color: "#FFFFFF" });
     }
