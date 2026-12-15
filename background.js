@@ -1,4 +1,5 @@
 // Gmail Unread Badge — Service Worker
+// Copyright 2boom, 2026
 // v1.3.0: base spec v1.0 + Appendix A items 1, 2 (option 2A) + "leave Gmail" logic.
 // Approved decisions: 5 min cooldown (item 1), 1 min cooldown (item 2),
 // 30 min trigger lock after click (AD-0.4), item 3 not included.
@@ -25,7 +26,7 @@ const GMAIL_TITLE_COOLDOWN_MIN = 1;   // item 2: Gmail tab title
 const POST_CLICK_COOLDOWN_MIN = 30;   // AD-0.4
 const DELAYED_CHECK_MIN = 1;          // delay after leaving Gmail
 
-const DEBUG = true;
+const DEBUG = false;
 function log(...args) {
   if (DEBUG) console.log("[Gmail Unread Badge]", new Date().toLocaleTimeString(), ...args);
 }
