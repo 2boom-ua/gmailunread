@@ -17,7 +17,9 @@ The badge appears when you **leave** Gmail and disappears when you **come back**
 - Smart refresh: periodic check plus event-driven checks, with cooldowns to avoid needless requests
 - Badge appears a short time after you leave Gmail (close the tab, switch tabs, or leave the browser)
 - Badge is cleared as soon as you return to Gmail
-- Network errors keep the current badge; only "0 unread" or "logged out" clears it
+- Red `X` badge when you are signed out of Gmail, shown only after the signed-out state is confirmed by a second check
+- Automatic retries: a failed or unconfirmed check is retried every minute (up to 3 times for network errors), so short network or session glitches do not change the badge
+- Network errors keep the current badge; only "0 unread" clears it
 - No `storage` permission, no external servers, no analytics
 
 ## How it works
@@ -42,8 +44,8 @@ Check results:
 |---|---|
 | Unread > 0 | Show count |
 | Unread = 0 | Clear |
-| Not logged in (HTTP 401 or no `<fullcount>`) | Clear |
-| Network error, timeout, server error | Keep current badge |
+| Not logged in (HTTP 401 or no `<fullcount>`), confirmed by a retry after 1 min | Show red `X` |
+| Network error, timeout, server error | Keep current badge, retry up to 3 times (1 min apart) |
 
 Other guarantees: one request at a time (a skipped request is re-run right after the current one), and a result that arrives after you clicked the icon is discarded.
 
