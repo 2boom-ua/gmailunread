@@ -7,12 +7,14 @@
 //   - delayed check after the last Gmail tab is closed / the browser loses focus
 //     with Gmail open (own alarm, bypasses the shared cooldown);
 //   - extra triggers are skipped while the user is looking at Gmail;
-//   - network errors keep the current badge; only "logged out" clears it.
+//   - network errors keep the current badge and are retried; "logged out" (confirmed
+//     by a retry) shows an "X" badge; 0 unread clears the badge.
+// v1.3.2: base spec v1.0 + Appendix A items 1, 2 (option 2A) + "leave Gmail" logic.
 
 const ALARM = "check-unread";
 const COOLDOWN = "cooldown";          // AD-0.3
 const DELAYED_CHECK = "delayed-check";
-const RETRY_CHECK = "retry-check";
+const RETRY_CHECK = "retry-check";   // alarm name: retry-check|<nullHits>|<errHits>
 const RETRY_MIN = 1;
 const MAX_RETRIES = 3;
 const PERIOD = 30;                    // minutes
@@ -38,7 +40,7 @@ function logError(where, e) {
 let generation = 0;          // NFR-4: race protection
 let inFlight = false;        // NFR-5: single request at a time
 let rerunRequested = false;  // request received while inFlight
-let retries = 0;             // consecutive failed / unconfirmed checks
+let rerunCtx = null;         // retry context of that request
 let gmailOpen = null;        // null = unknown (SW just woke up)
 let lastActiveGmail = null;  // was the last active tab Gmail? null = unknown
 
@@ -228,16 +230,30 @@ async function renderLoggedOut() {
       await chrome.action.setBadgeTextColor({ color: "#FFFFFF" });
     }
     await chrome.action.setBadgeText({ text: "X" });
-    log("badge set: ! (logged out)");
+    log("badge set: X (logged out)");
   } catch (e) {
     logError("renderLoggedOut", e);
   }
 }
 
-async function scheduleRetry() {
+// Retry counters live in the alarm name, not in memory: the service worker
+// can be stopped between retries, which would reset in-memory counters.
+async function clearRetries() {
   try {
-    await chrome.alarms.create(RETRY_CHECK, { delayInMinutes: RETRY_MIN });
-    log("retry scheduled, attempt", retries);
+    const all = await chrome.alarms.getAll();
+    await Promise.all(
+      all.filter((a) => a.name.startsWith(RETRY_CHECK)).map((a) => chrome.alarms.clear(a.name))
+    );
+  } catch (e) {
+    logError("clearRetries", e);
+  }
+}
+
+async function scheduleRetry(nullHits, errHits) {
+  try {
+    await clearRetries();
+    await chrome.alarms.create(`${RETRY_CHECK}|${nullHits}|${errHits}`, { delayInMinutes: RETRY_MIN });
+    log("retry scheduled, nullHits =", nullHits, "errHits =", errHits);
   } catch (e) {
     logError("scheduleRetry", e);
   }
@@ -245,9 +261,12 @@ async function scheduleRetry() {
 
 // ---------- Orchestration ----------
 
-async function runCheck() {
+async function runCheck(ctx) {
+  const nullHits = (ctx && ctx.nullHits) || 0; // "logged out" answers in a row
+  const errHits = (ctx && ctx.errHits) || 0;   // failed requests in a row
   if (inFlight) {
     rerunRequested = true; // do not lose the request
+    rerunCtx = ctx || rerunCtx;
     return;
   }
   inFlight = true;
@@ -257,33 +276,33 @@ async function runCheck() {
     log("fetch result:", count);
     if (myGen !== generation) return; // user clicked meanwhile
     if (count === null) {
-      // Looks logged out: confirm with one retry before clearing
-      if (retries >= 1) {
-        retries = 0;
+      // Looks logged out: confirm with one retry before showing "X"
+      if (nullHits >= 1) {
+        await clearRetries();
         await renderLoggedOut();
       } else {
-        retries++;
-        await scheduleRetry();
+        await scheduleRetry(nullHits + 1, 0);
       }
     } else {
-      retries = 0;
+      await clearRetries();
       if (count === 0) await clearBadge();
       else await renderBadge(count);
     }
   } catch (e) {
     // Network error / timeout / server error: keep the badge, retry soon
     console.warn("[Gmail Unread Badge]", new Date().toISOString(), e.message);
-    if (retries < MAX_RETRIES) {
-      retries++;
-      await scheduleRetry();
+    if (errHits < MAX_RETRIES) {
+      await scheduleRetry(0, errHits + 1);
     } else {
-      retries = 0; // give up until the next trigger
+      log("giving up until the next trigger");
     }
   } finally {
     inFlight = false;
     if (rerunRequested) {
+      const c = rerunCtx;
       rerunRequested = false;
-      runCheck();
+      rerunCtx = null;
+      runCheck(c || undefined);
     }
   }
 }
@@ -310,9 +329,15 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name === ALARM) {
     log("PERIOD alarm fired");
     runCheck();
-  } else if (alarm.name === RETRY_CHECK) {
-    log("retry check fired");
-    runCheck();
+  } else if (alarm.name.startsWith(RETRY_CHECK)) {
+    const parts = alarm.name.split("|");
+    const ctx = { nullHits: Number(parts[1]) || 0, errHits: Number(parts[2]) || 0 };
+    if (await isUserInGmail()) {
+      log("retry skipped, user is in Gmail");
+      return;
+    }
+    log("retry check fired", ctx);
+    runCheck(ctx);
   } else if (alarm.name === DELAYED_CHECK) {
     if (await isUserInGmail()) {
       log("delayed check skipped, user is in Gmail");
@@ -328,6 +353,7 @@ chrome.action.onClicked.addListener(async (tab) => {
   generation++;
   await clearBadge();
   await cancelDelayed();
+  await clearRetries();
 
   const url = (tab && (tab.url || tab.pendingUrl)) || "";
   try {
