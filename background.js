@@ -29,7 +29,7 @@ const GMAIL_TITLE_COOLDOWN_MIN = 1;   // item 2: Gmail tab title
 const POST_CLICK_COOLDOWN_MIN = 30;   // AD-0.4
 const DELAYED_CHECK_MIN = 1;          // delay after leaving Gmail
 
-const DEBUG = true;
+const DEBUG = false;
 function log(...args) {
   if (DEBUG) console.log("[Gmail Unread Badge]", new Date().toLocaleTimeString(), ...args);
 }
