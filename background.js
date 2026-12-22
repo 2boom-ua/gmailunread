@@ -17,6 +17,7 @@ const DELAYED_CHECK = "delayed-check";
 const RETRY_CHECK = "retry-check";   // alarm name: retry-check|<nullHits>|<errHits>
 const RETRY_MIN = 1;
 const MAX_RETRIES = 3;
+const NULL_RETRIES = 1; // "logged out" answers in a row before showing X
 const PERIOD = 30;                    // minutes
 const FEED = "https://mail.google.com/mail/feed/atom";
 const GMAIL = "https://mail.google.com/";
@@ -28,7 +29,7 @@ const GMAIL_TITLE_COOLDOWN_MIN = 1;   // item 2: Gmail tab title
 const POST_CLICK_COOLDOWN_MIN = 30;   // AD-0.4
 const DELAYED_CHECK_MIN = 1;          // delay after leaving Gmail
 
-const DEBUG = false;
+const DEBUG = true;
 function log(...args) {
   if (DEBUG) console.log("[Gmail Unread Badge]", new Date().toLocaleTimeString(), ...args);
 }
@@ -161,20 +162,43 @@ async function triggerCheck(reason, cooldownMin = EXTRA_COOLDOWN_MIN) {
 
 // ---------- Network and parsing ----------
 
+// Touch the Gmail page once so the session cookies are refreshed
+async function refreshSession(signal) {
+  try {
+    const r = await fetch(GMAIL + "mail/u/0/", {
+      credentials: "include",
+      cache: "no-store",
+      redirect: "follow",
+      signal,
+    });
+    log("session refresh:", r.status, r.url);
+    if (r.body) await r.body.cancel(); // headers are enough, skip the body
+  } catch (e) {
+    log("session refresh failed:", e.message);
+  }
+}
+
 // Returns a number, or null if the user is not logged in.
 // Network errors, timeouts and server errors are thrown.
 async function fetchUnreadCount() {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
-    const response = await fetch(FEED, {
+    const opts = {
       credentials: "include",
       cache: "no-store",
       redirect: "follow",
       signal: controller.signal,
-    });
+    };
+    let response = await fetch(FEED, opts);
     log("feed response:", response.status, response.url);
-    if (response.status === 401) return null; // logged out
+    if (response.status === 401) {
+      // Session may be stale: refresh it once and retry the feed
+      await refreshSession(controller.signal);
+      response = await fetch(FEED, opts);
+      log("feed response after refresh:", response.status, response.url);
+      if (response.status === 401) return null; // really logged out
+    }
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
     }
@@ -276,8 +300,8 @@ async function runCheck(ctx) {
     log("fetch result:", count);
     if (myGen !== generation) return; // user clicked meanwhile
     if (count === null) {
-      // Looks logged out: confirm with one retry before showing "X"
-      if (nullHits >= 1) {
+      // Looks logged out: confirm with several retries before showing "X"
+      if (nullHits >= NULL_RETRIES) {
         await clearRetries();
         await renderLoggedOut();
       } else {
