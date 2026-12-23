@@ -29,7 +29,7 @@ const GMAIL_TITLE_COOLDOWN_MIN = 1;   // item 2: Gmail tab title
 const POST_CLICK_COOLDOWN_MIN = 30;   // AD-0.4
 const DELAYED_CHECK_MIN = 1;          // delay after leaving Gmail
 
-const DEBUG = false;
+const DEBUG = true;
 function log(...args) {
   if (DEBUG) console.log("[Gmail Unread Badge]", new Date().toLocaleTimeString(), ...args);
 }
@@ -190,15 +190,9 @@ async function fetchUnreadCount() {
       redirect: "follow",
       signal: controller.signal,
     };
-    let response = await fetch(FEED, opts);
+    const response = await fetch(FEED, opts);
     log("feed response:", response.status, response.url);
-    if (response.status === 401) {
-      // Session may be stale: refresh it once and retry the feed
-      await refreshSession(controller.signal);
-      response = await fetch(FEED, opts);
-      log("feed response after refresh:", response.status, response.url);
-      if (response.status === 401) return null; // really logged out
-    }
+    if (response.status === 401) return null; // logged out or stale session
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
     }
@@ -233,6 +227,7 @@ async function renderBadge(count) {
       await chrome.action.setBadgeTextColor({ color: "#FFFFFF" });
     }
     await chrome.action.setBadgeText({ text });
+    await chrome.action.setTitle({ title: "Open Gmail" });
     log("badge set:", text);
   } catch (e) {
     logError("renderBadge", e);
@@ -242,6 +237,7 @@ async function renderBadge(count) {
 async function clearBadge() {
   try {
     await chrome.action.setBadgeText({ text: "" });
+    await chrome.action.setTitle({ title: "Open Gmail" });
   } catch (e) {
     logError("clearBadge", e);
   }
@@ -254,6 +250,7 @@ async function renderLoggedOut() {
       await chrome.action.setBadgeTextColor({ color: "#FFFFFF" });
     }
     await chrome.action.setBadgeText({ text: "X" });
+    await chrome.action.setTitle({ title: "Gmail: can't read unread count. Click to open Gmail." });
     log("badge set: X (logged out)");
   } catch (e) {
     logError("renderLoggedOut", e);
