@@ -5,7 +5,7 @@
   "description": "Shows the Gmail unread count on the extension icon.",
   "minimum_chrome_version": "88",
   "permissions": ["alarms", "activeTab", "idle"],
-  "host_permissions": ["https://mail.google.com/*"],
+  "host_permissions": ["https://mail.google.com/*", "https://accounts.google.com/*"],
   "background": {
     "service_worker": "background.js"
   },

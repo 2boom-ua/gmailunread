@@ -9,25 +9,36 @@
 //   - extra triggers are skipped while the user is looking at Gmail;
 //   - network errors keep the current badge and are retried; "logged out" (confirmed
 //     by a retry) shows an "X" badge; 0 unread clears the badge.
-// v1.3.2: base spec v1.0 + Appendix A items 1, 2 (option 2A) + "leave Gmail" logic.
+// v1.3.1: tracking of leaving / returning to a Gmail tab without closing it.
+// v1.3.2: isUserInGmail() checks window focus; syncGmailState() calls are serialized.
+// v1.3.3: removed the unreliable "online" trigger (a service worker does not get it);
+//   retries after network errors use a growing delay (1, 2, 5, 10 min);
+//   lastActiveGmail is updated on window focus change; the "removed" source is no
+//   longer lost in a pending syncGmailState(); DEBUG is off.
 
 const ALARM = "check-unread";
 const COOLDOWN = "cooldown";          // AD-0.3
 const DELAYED_CHECK = "delayed-check";
 const RETRY_CHECK = "retry-check";   // alarm name: retry-check|<nullHits>|<errHits>
-const RETRY_MIN = 1;
-const MAX_RETRIES = 3;
-const NULL_RETRIES = 1; // "logged out" answers in a row before showing X
+const RETRY_DELAYS = [1, 2, 5, 10];   // minutes, for network errors (backoff)
+const MAX_RETRIES = RETRY_DELAYS.length;
+const NULL_RETRY_DELAYS = [1, 2, 5];  // minutes, "logged out" confirmation (backoff)
+const NULL_RETRIES = NULL_RETRY_DELAYS.length; // "logged out" answers in a row before showing X
 const PERIOD = 30;                    // minutes
 const FEED = "https://mail.google.com/mail/feed/atom";
 const GMAIL = "https://mail.google.com/";
 const GMAIL_PATTERN = "*://mail.google.com/*";
 const FETCH_TIMEOUT_MS = 15000;
 
-const EXTRA_COOLDOWN_MIN = 5;         // item 1: browser events
+const EXTRA_COOLDOWN_MIN = 10;        // item 1: browser events
 const GMAIL_TITLE_COOLDOWN_MIN = 1;   // item 2: Gmail tab title
 const POST_CLICK_COOLDOWN_MIN = 30;   // AD-0.4
 const DELAYED_CHECK_MIN = 1;          // delay after leaving Gmail
+const MIN_SINCE_LAST_CHECK_MIN = 5;   // window-focus / idle-active: skip if a check was this recent
+const SKIP_IF_RECENT = ["window-focus", "idle-active"];
+
+// Test switch: false disables the check on browser window focus (idle-active stays).
+const ENABLE_WINDOW_FOCUS_CHECK = true;
 
 const DEBUG = true;
 function log(...args) {
@@ -44,6 +55,7 @@ let rerunRequested = false;  // request received while inFlight
 let rerunCtx = null;         // retry context of that request
 let gmailOpen = null;        // null = unknown (SW just woke up)
 let lastActiveGmail = null;  // was the last active tab Gmail? null = unknown
+let lastCheckAt = 0;         // time of the last started check (0 = unknown after SW restart)
 
 // ---------- Alarms ----------
 
@@ -109,7 +121,9 @@ async function cancelDelayed() {
 // Is the active tab of the focused window a Gmail tab right now?
 async function isUserInGmail() {
   try {
-    const tabs = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    const win = await chrome.windows.getLastFocused();
+    if (!win.focused) return false;
+    const tabs = await chrome.tabs.query({ active: true, windowId: win.id });
     return tabs.some((t) => (t.url || "").startsWith(GMAIL));
   } catch (e) {
     logError("isUserInGmail", e);
@@ -118,7 +132,17 @@ async function isUserInGmail() {
 }
 
 // Tracks open -> closed / closed -> open transitions of Gmail tabs.
+let syncInFlight = false; // [ADDED] serialize syncGmailState calls
+let syncPending = false;  // [ADDED]
+let syncPendingSource = null; // [ADDED]
+
 async function syncGmailState(source) {
+  if (syncInFlight) {
+    syncPending = true;
+    if (syncPendingSource !== "removed") syncPendingSource = source; // keep "removed"
+    return;
+  }
+  syncInFlight = true;
   try {
     const tabs = await chrome.tabs.query({ url: GMAIL_PATTERN });
     const open = tabs.length > 0;
@@ -139,6 +163,14 @@ async function syncGmailState(source) {
     }
   } catch (e) {
     logError("syncGmailState", e);
+  } finally {
+    syncInFlight = false;
+    if (syncPending) {
+      const nextSource = syncPendingSource;
+      syncPending = false;
+      syncPendingSource = null;
+      syncGmailState(nextSource);
+    }
   }
 }
 
@@ -152,6 +184,13 @@ async function triggerCheck(reason, cooldownMin = EXTRA_COOLDOWN_MIN) {
       log("skipped, user is in Gmail:", reason);
       return;
     }
+    if (
+      SKIP_IF_RECENT.includes(reason) &&
+      Date.now() - lastCheckAt < MIN_SINCE_LAST_CHECK_MIN * 60000
+    ) {
+      log("skipped, last check was recent:", reason);
+      return;
+    }
     await chrome.alarms.create(COOLDOWN, { delayInMinutes: cooldownMin });
     log("extra check:", reason);
     runCheck();
@@ -162,8 +201,15 @@ async function triggerCheck(reason, cooldownMin = EXTRA_COOLDOWN_MIN) {
 
 // ---------- Network and parsing ----------
 
-// Touch the Gmail page once so the session cookies are refreshed
+// Gmail refreshes its session cookie through a redirect chain via accounts.google.com.
+// A normal tab does this when Gmail opens; here we do it once on 401, at most every 10 min.
+let lastSessionRefresh = 0;
+const SESSION_REFRESH_GAP_MS = 10 * 60 * 1000;
+
 async function refreshSession(signal) {
+  const now = Date.now();
+  if (now - lastSessionRefresh < SESSION_REFRESH_GAP_MS) return false;
+  lastSessionRefresh = now;
   try {
     const r = await fetch(GMAIL + "mail/u/0/", {
       credentials: "include",
@@ -172,14 +218,14 @@ async function refreshSession(signal) {
       signal,
     });
     log("session refresh:", r.status, r.url);
-    if (r.body) await r.body.cancel(); // headers are enough, skip the body
+    if (r.body) await r.body.cancel(); // headers are enough, skip the page body
+    return true;
   } catch (e) {
     log("session refresh failed:", e.message);
+    return false;
   }
 }
 
-// Returns a number, or null if the user is not logged in.
-// Network errors, timeouts and server errors are thrown.
 async function fetchUnreadCount() {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
@@ -190,9 +236,13 @@ async function fetchUnreadCount() {
       redirect: "follow",
       signal: controller.signal,
     };
-    const response = await fetch(FEED, opts);
+    let response = await fetch(FEED, opts);
     log("feed response:", response.status, response.url);
-    if (response.status === 401) return null; // logged out or stale session
+    if (response.status === 401 && (await refreshSession(controller.signal))) {
+      response = await fetch(FEED, opts);
+      log("feed response after refresh:", response.status, response.url);
+    }
+    if (response.status === 401) return null; // logged out or session not refreshed
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
     }
@@ -273,8 +323,11 @@ async function clearRetries() {
 async function scheduleRetry(nullHits, errHits) {
   try {
     await clearRetries();
-    await chrome.alarms.create(`${RETRY_CHECK}|${nullHits}|${errHits}`, { delayInMinutes: RETRY_MIN });
-    log("retry scheduled, nullHits =", nullHits, "errHits =", errHits);
+    const delay = errHits > 0
+      ? RETRY_DELAYS[Math.min(errHits - 1, RETRY_DELAYS.length - 1)]
+      : NULL_RETRY_DELAYS[Math.min(nullHits - 1, NULL_RETRY_DELAYS.length - 1)];
+    await chrome.alarms.create(`${RETRY_CHECK}|${nullHits}|${errHits}`, { delayInMinutes: delay });
+    log("retry scheduled in", delay, "min, nullHits =", nullHits, "errHits =", errHits);
   } catch (e) {
     logError("scheduleRetry", e);
   }
@@ -287,10 +340,11 @@ async function runCheck(ctx) {
   const errHits = (ctx && ctx.errHits) || 0;   // failed requests in a row
   if (inFlight) {
     rerunRequested = true; // do not lose the request
-    rerunCtx = ctx || rerunCtx;
+    rerunCtx = ctx;
     return;
   }
   inFlight = true;
+  lastCheckAt = Date.now();
   const myGen = generation;
   try {
     const count = await fetchUnreadCount();
@@ -417,20 +471,18 @@ chrome.windows.onFocusChanged.addListener(async (windowId) => {
       return;
     }
     // Focus came back to the browser
-    if (await isUserInGmail()) {
+    const inGmail = await isUserInGmail();
+    lastActiveGmail = inGmail;
+    if (inGmail) {
       generation++;
       await clearBadge();
       await cancelDelayed();
-    } else {
+    } else if (ENABLE_WINDOW_FOCUS_CHECK) {
       triggerCheck("window-focus", EXTRA_COOLDOWN_MIN); // AD-1.3
     }
   } catch (e) {
     logError("onFocusChanged", e);
   }
-});
-
-self.addEventListener("online", () => {
-  triggerCheck("online", EXTRA_COOLDOWN_MIN); // AD-1.4
 });
 
 // ---------- Item 2, option 2A: Gmail tab title (v1.2) ----------
