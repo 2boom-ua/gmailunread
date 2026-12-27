@@ -1,20 +1,5 @@
 // Gmail Unread Badge — Service Worker
 // Copyright 2boom, 2026
-// v1.3.0: base spec v1.0 + Appendix A items 1, 2 (option 2A) + "leave Gmail" logic.
-// Approved decisions: 5 min cooldown (item 1), 1 min cooldown (item 2),
-// 30 min trigger lock after click (AD-0.4), item 3 not included.
-// v1.3.0 additions (not in the original spec):
-//   - delayed check after the last Gmail tab is closed / the browser loses focus
-//     with Gmail open (own alarm, bypasses the shared cooldown);
-//   - extra triggers are skipped while the user is looking at Gmail;
-//   - network errors keep the current badge and are retried; "logged out" (confirmed
-//     by a retry) shows an "X" badge; 0 unread clears the badge.
-// v1.3.1: tracking of leaving / returning to a Gmail tab without closing it.
-// v1.3.2: isUserInGmail() checks window focus; syncGmailState() calls are serialized.
-// v1.3.3: removed the unreliable "online" trigger (a service worker does not get it);
-//   retries after network errors use a growing delay (1, 2, 5, 10 min);
-//   lastActiveGmail is updated on window focus change; the "removed" source is no
-//   longer lost in a pending syncGmailState(); DEBUG is off.
 
 const ALARM = "check-unread";
 const COOLDOWN = "cooldown";          // AD-0.3
@@ -27,7 +12,7 @@ const NULL_RETRIES = NULL_RETRY_DELAYS.length; // "logged out" answers in a row 
 const PERIOD = 30;                    // minutes
 const FEED = "https://mail.google.com/mail/feed/atom";
 const GMAIL = "https://mail.google.com/";
-const GMAIL_PATTERN = "*://mail.google.com/*";
+const GMAIL_PATTERN = "https://mail.google.com/*";
 const FETCH_TIMEOUT_MS = 15000;
 
 const EXTRA_COOLDOWN_MIN = 10;        // item 1: browser events
@@ -367,7 +352,7 @@ async function runCheck(ctx) {
     // Network error / timeout / server error: keep the badge, retry soon
     console.warn("[Gmail Unread Badge]", new Date().toISOString(), e.message);
     if (errHits < MAX_RETRIES) {
-      await scheduleRetry(0, errHits + 1);
+      await scheduleRetry(nullHits, errHits + 1);
     } else {
       log("giving up until the next trigger");
     }
@@ -426,6 +411,8 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
 
 chrome.action.onClicked.addListener(async (tab) => {
   generation++;
+  rerunRequested = false;
+  rerunCtx = null;
   await clearBadge();
   await cancelDelayed();
   await clearRetries();
