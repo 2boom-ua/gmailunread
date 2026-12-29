@@ -25,7 +25,7 @@ const SKIP_IF_RECENT = ["window-focus", "idle-active"];
 // Test switch: false disables the check on browser window focus (idle-active stays).
 const ENABLE_WINDOW_FOCUS_CHECK = true;
 
-const DEBUG = true;
+const DEBUG = false;
 function log(...args) {
   if (DEBUG) console.log("[Gmail Unread Badge]", new Date().toLocaleTimeString(), ...args);
 }
