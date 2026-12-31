@@ -80,7 +80,7 @@ The `icons/` folder is required by `manifest.json`.
 | `alarms` | Periodic check and delayed checks |
 | `idle` | Detect return from idle |
 | `activeTab` | Open Gmail from the icon click |
-| `https://mail.google.com/*` (host) | Read the unread feed and detect Gmail tabs |
+| `https://mail.google.com/*`, `https://accounts.google.com/*` (host) | Read the unread feed and detect Gmail tabs |
 
 ## Configuration
 
